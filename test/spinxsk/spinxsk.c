@@ -3040,6 +3040,9 @@ QueueWorkerFn(
             continue;
         }
 
+        // Track completed phases, not the cumulative duration of an iteration.
+        QueryPerformanceCounter((LARGE_INTEGER*)&queueWorker->watchdogPerfCount);
+
         //
         // Measure the same scenario at 500 ms and at the configured deadline.
         // Both waits share one start time. Fuzzers timestamp completion so a
@@ -3081,6 +3084,8 @@ QueueWorkerFn(
             }
         }
 
+        QueryPerformanceCounter((LARGE_INTEGER*)&queueWorker->watchdogPerfCount);
+
         if (ret == WAIT_OBJECT_0) {
             //
             // Hand off configured socket/s to datapath thread/s.
@@ -3108,6 +3113,7 @@ QueueWorkerFn(
                 #pragma warning(push)
                 #pragma warning(disable:6387) // threadHandle is not NULL.
                 WaitForSingleObject(queue->datapath1.threadHandle, INFINITE);
+                QueryPerformanceCounter((LARGE_INTEGER*)&queueWorker->watchdogPerfCount);
                 ASSERT_FRE(CloseHandle(queue->datapath1.threadHandle));
                 queue->datapath1.threadHandle = NULL;
                 #pragma warning(pop)
@@ -3116,6 +3122,7 @@ QueueWorkerFn(
                 #pragma warning(push)
                 #pragma warning(disable:6387) // threadHandle is not NULL.
                 WaitForSingleObject(queue->datapath2.threadHandle, INFINITE);
+                QueryPerformanceCounter((LARGE_INTEGER*)&queueWorker->watchdogPerfCount);
                 ASSERT_FRE(CloseHandle(queue->datapath2.threadHandle));
                 queue->datapath2.threadHandle = NULL;
                 #pragma warning(pop)
@@ -3131,6 +3138,7 @@ QueueWorkerFn(
             #pragma warning(push)
             #pragma warning(disable:6387) // threadHandle is not NULL.
             WaitForSingleObject(queue->fuzzers[i].threadHandle, INFINITE);
+            QueryPerformanceCounter((LARGE_INTEGER*)&queueWorker->watchdogPerfCount);
             ASSERT_FRE(CloseHandle(queue->fuzzers[i].threadHandle));
             queue->fuzzers[i].threadHandle = NULL;
             #pragma warning(pop)
