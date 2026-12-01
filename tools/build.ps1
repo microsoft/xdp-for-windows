@@ -77,6 +77,7 @@ if (!$NoRestore) {
     Write-Verbose "Restoring packages [$Sln]"
     msbuild.exe $Sln `
         /t:restore `
+        /warnaserror `
         /p:RestoreConfigFile=tools\nuget.config `
         /p:Configuration=$Config `
         /p:Platform=$Platform

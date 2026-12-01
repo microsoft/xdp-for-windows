@@ -12,6 +12,8 @@
     <UndockedVersioning>false</UndockedVersioning>
     <!-- PackageReferences for SourceLink implicitly include all .props and .targets files. -->
     <UndockedSourceLink>false</UndockedSourceLink>
+    <!-- XDP supplies its own SourceLink and WDK package references. -->
+    <UndockedUsePackageReferences>false</UndockedUsePackageReferences>
     <!-- Work around nuget build error for native projects. -->
     <ResolveNuGetPackages>false</ResolveNuGetPackages>
     <HostPlatform>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</HostPlatform>
@@ -34,6 +36,10 @@
     <PackageReference Include="win-net-test" GeneratePathProperty="true" Condition="'$(ImportWnt)' == 'true'"/>
   </ItemGroup>
   <Import Project="$(UndockedDir)vs\windows.undocked.props" Condition="'$(ImportUndocked)' != 'false'" />
+  <PropertyGroup Condition="'$(ImportUndocked)' != 'false' AND '$(UndockedUsePackageReferences)' == 'false' AND ('$(UndockedKernelModeBuild)' == 'true' OR '$(UndockedUseDriverToolset)' == 'true')">
+    <!-- The WDK package supplies build tools for the host architecture. -->
+    <PreferredToolArchitecture>$(HostPlatform.ToLowerInvariant())</PreferredToolArchitecture>
+  </PropertyGroup>
   <PropertyGroup>
     <WntPackagePath>$(Pkgwin-net-test)\</WntPackagePath>
   </PropertyGroup>

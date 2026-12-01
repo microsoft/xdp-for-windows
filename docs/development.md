@@ -44,6 +44,8 @@ Run in a Visual Studio "Developer Command Prompt" (non-admin window):
 .\tools\build.ps1
 ```
 
+The local build and CI treat all warnings during NuGet restore as errors.
+
 ## Test the code
 
 The test machine must have the "artifacts" and "tools" directories from the repo, either
