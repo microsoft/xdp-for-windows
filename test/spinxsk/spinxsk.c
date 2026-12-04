@@ -3467,7 +3467,7 @@ WatchdogFn(
 
         QueryPerformanceCounter((LARGE_INTEGER*)&perfCount);
         for (UINT32 i = 0; i < queueCount; i++) {
-            if (IsWorkerRunning(ReadPointerAcquire(&queueWorkers[i].threadHandle)) &&
+            if (IsWorkerRunning(InterlockedCompareExchangePointer(&queueWorkers[i].threadHandle, NULL, NULL)) &&
                 (LONGLONG)(queueWorkers[i].watchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
                 CHAR workerName[32];
 
@@ -3476,7 +3476,7 @@ WatchdogFn(
             }
         }
         ebpfLastProgress = InterlockedCompareExchange64(&ebpfTestRunWatchdogPerfCount, 0, 0);
-        if (enableEbpf && IsWorkerRunning(ReadPointerAcquire(&ebpfTestRunThread)) &&
+        if (enableEbpf && IsWorkerRunning(InterlockedCompareExchangePointer(&ebpfTestRunThread, NULL, NULL)) &&
             (LONGLONG)((ULONGLONG)ebpfLastProgress + watchdogTimeoutInCounts - perfCount) < 0) {
             WatchdogTimeout("eBPF test-run worker");
         }
@@ -3688,7 +3688,7 @@ main(
     if (enableEbpf) {
         HANDLE thread = CreateThread(NULL, 0, EbpfTestRunWorkerFn, NULL, 0, NULL);
         ASSERT_FRE(thread != NULL);
-        WritePointerRelease(&ebpfTestRunThread, thread);
+        InterlockedExchangePointer(&ebpfTestRunThread, thread);
     }
 
     //
@@ -3709,7 +3709,7 @@ main(
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
         HANDLE thread = CreateThread(NULL, 0, QueueWorkerFn, queueWorker, 0, NULL);
         ASSERT_FRE(thread != NULL);
-        WritePointerRelease(&queueWorker->threadHandle, thread);
+        InterlockedExchangePointer(&queueWorker->threadHandle, thread);
     }
 
     //
@@ -3726,7 +3726,7 @@ main(
     TraceVerbose("main: waiting for workers...");
     for (UINT32 i = 0; i < queueCount; i++) {
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
-        HANDLE thread = ReadPointerAcquire(&queueWorker->threadHandle);
+        HANDLE thread = InterlockedCompareExchangePointer(&queueWorker->threadHandle, NULL, NULL);
         #pragma warning(push)
         #pragma warning(disable:6387) // threadHandle is not NULL.
         WaitForSingleObject(thread, INFINITE);
@@ -3737,7 +3737,7 @@ main(
     // Cleanup helper threads after all workers have exited.
     //
 
-    ebpfThread = ReadPointerAcquire(&ebpfTestRunThread);
+    ebpfThread = InterlockedCompareExchangePointer(&ebpfTestRunThread, NULL, NULL);
     if (ebpfThread != NULL) {
         ASSERT_FRE(WaitForSingleObject(ebpfThread, INFINITE) == WAIT_OBJECT_0);
     }
@@ -3763,7 +3763,7 @@ main(
 
     // The watchdog polls these handles, so retain them until it has stopped.
     for (UINT32 i = 0; i < queueCount; i++) {
-        HANDLE thread = ReadPointerAcquire(&queueWorkers[i].threadHandle);
+        HANDLE thread = InterlockedCompareExchangePointer(&queueWorkers[i].threadHandle, NULL, NULL);
         ASSERT_FRE(CloseHandle(thread));
         InterlockedExchangePointer(&queueWorkers[i].threadHandle, NULL);
     }
