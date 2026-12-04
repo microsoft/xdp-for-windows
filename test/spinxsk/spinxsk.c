@@ -320,6 +320,8 @@ ULONGLONG perfFreq;
 CONST CHAR *watchdogCmd = "";
 CONST CHAR *powershellPrefix;
 XSK_INTERFACE_EBPF_PROGRAM sharedEbpfProgram;
+volatile LONG64 ebpfTestRunWatchdogPerfCount;
+HANDLE ebpfTestRunThread;
 
 //
 // Acquire a reference to the shared XSKMAP FD. Returns the FD if available,
@@ -595,6 +597,46 @@ Exit:
     }
 
     return Result;
+}
+
+VOID
+UpdateEbpfTestRunWatchdog(
+    VOID
+    )
+{
+    LARGE_INTEGER perfCount;
+
+    QueryPerformanceCounter(&perfCount);
+    InterlockedExchange64(&ebpfTestRunWatchdogPerfCount, perfCount.QuadPart);
+}
+
+DWORD
+WINAPI
+EbpfTestRunWorkerFn(
+    _In_ VOID *ThreadParameter
+    )
+{
+    ULONG numAttempts = 0;
+    ULONG numTestCalls = 0;
+
+    UNREFERENCED_PARAMETER(ThreadParameter);
+
+    TraceEnter("-");
+
+    while (!ReadBooleanNoFence(&done)) {
+        UpdateEbpfTestRunWatchdog();
+        if (SUCCEEDED(FuzzProgTestRunXdpEbpfProgram())) {
+            ++numTestCalls;
+        }
+        ++numAttempts;
+    }
+
+    if (extraStats) {
+        printf("eBPF program test-run: loadAttempts=%lu testCalls=%lu\n", numAttempts, numTestCalls);
+    }
+
+    TraceExit("-");
+    return 0;
 }
 
 HRESULT
@@ -2759,9 +2801,6 @@ XskFuzzerWorkerFn(
                 queue, queue->sharedUmemSock, queue->sock);
         }
 
-        // Fuzz prog_test_run.
-        FuzzProgTestRunXdpEbpfProgram();
-
         FuzzInterface(fuzzer, queue);
 
         FuzzXskMap(fuzzer, queue);
@@ -3362,6 +3401,41 @@ AdminFn(
     return 0;
 }
 
+VOID
+WatchdogTimeout(
+    _In_z_ const CHAR *WorkerName
+    )
+{
+    TraceError("WATCHDOG exceeded on %s", WorkerName);
+    printf("WATCHDOG exceeded on %s\n", WorkerName);
+    if (strlen(watchdogCmd) > 0) {
+        if (!_stricmp(watchdogCmd, "break")) {
+            DbgRaiseAssertionFailure();
+        } else {
+            TraceInfo("watchdogCmd=%s", watchdogCmd);
+            system(watchdogCmd);
+        }
+    }
+    exit(ERROR_TIMEOUT);
+}
+
+BOOLEAN
+IsWorkerRunning(
+    _In_opt_ HANDLE Thread
+    )
+{
+    DWORD result;
+
+    // A worker that has not started yet still consumes its watchdog budget.
+    if (Thread == NULL) {
+        return TRUE;
+    }
+
+    result = WaitForSingleObject(Thread, 0);
+    ASSERT_FRE(result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT);
+    return result == WAIT_TIMEOUT;
+}
+
 DWORD
 WINAPI
 WatchdogFn(
@@ -3370,6 +3444,7 @@ WatchdogFn(
 {
     DWORD res;
     ULONGLONG perfCount;
+    LONG64 ebpfLastProgress;
     ULONGLONG watchdogTimeoutInCounts = perfFreq * WATCHDOG_THREAD_TIMEOUT_SEC;
 
     UNREFERENCED_PARAMETER(ThreadParameter);
@@ -3386,19 +3461,18 @@ WatchdogFn(
 
         QueryPerformanceCounter((LARGE_INTEGER*)&perfCount);
         for (UINT32 i = 0; i < queueCount; i++) {
-            if ((LONGLONG)(queueWorkers[i].watchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
-                TraceError( "WATCHDOG exceeded on queue %d", i);
-                printf("WATCHDOG exceeded on queue %d\n", i);
-                if (strlen(watchdogCmd) > 0) {
-                    if (!_stricmp(watchdogCmd, "break")) {
-                        DbgRaiseAssertionFailure();
-                    } else {
-                        TraceInfo("watchdogCmd=%s", watchdogCmd);
-                        system(watchdogCmd);
-                    }
-                }
-                exit(ERROR_TIMEOUT);
+            if (IsWorkerRunning(InterlockedCompareExchangePointer(&queueWorkers[i].threadHandle, NULL, NULL)) &&
+                (LONGLONG)(queueWorkers[i].watchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
+                CHAR workerName[32];
+
+                sprintf_s(workerName, sizeof(workerName), "queue %u", i);
+                WatchdogTimeout(workerName);
             }
+        }
+        ebpfLastProgress = InterlockedCompareExchange64(&ebpfTestRunWatchdogPerfCount, 0, 0);
+        if (enableEbpf && IsWorkerRunning(InterlockedCompareExchangePointer(&ebpfTestRunThread, NULL, NULL)) &&
+            (LONGLONG)((ULONGLONG)ebpfLastProgress + watchdogTimeoutInCounts - perfCount) < 0) {
+            WatchdogTimeout("eBPF test-run worker");
         }
     }
 
@@ -3534,6 +3608,7 @@ main(
 {
     HANDLE adminThread;
     HANDLE watchdogThread;
+    HANDLE ebpfThread;
     HANDLE* globalConcurrentThreads;
 
     WPP_INIT_TRACING(NULL);
@@ -3596,10 +3671,18 @@ main(
     //
     // Create admin and watchdog thread for queue workers.
     //
+    UpdateEbpfTestRunWatchdog();
     adminThread = CreateThread(NULL, 0, AdminFn, NULL, 0, NULL);
     ASSERT_FRE(adminThread);
     watchdogThread = CreateThread(NULL, 0, WatchdogFn, NULL, 0, NULL);
     ASSERT_FRE(watchdogThread);
+
+    // Keep eBPF load/test-run/close latency independent of socket setup deadlines.
+    if (enableEbpf) {
+        HANDLE thread = CreateThread(NULL, 0, EbpfTestRunWorkerFn, NULL, 0, NULL);
+        ASSERT_FRE(thread != NULL);
+        InterlockedExchangePointer(&ebpfTestRunThread, thread);
+    }
 
     //
     // Create global concurrent workers
@@ -3617,9 +3700,9 @@ main(
     //
     for (UINT32 i = 0; i < queueCount; i++) {
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
-        queueWorker->threadHandle =
-            CreateThread(NULL, 0, QueueWorkerFn, queueWorker, 0, NULL);
-        ASSERT_FRE(queueWorker->threadHandle != NULL);
+        HANDLE thread = CreateThread(NULL, 0, QueueWorkerFn, queueWorker, 0, NULL);
+        ASSERT_FRE(thread != NULL);
+        InterlockedExchangePointer(&queueWorker->threadHandle, thread);
     }
 
     //
@@ -3638,17 +3721,21 @@ main(
     TraceVerbose("main: waiting for workers...");
     for (UINT32 i = 0; i < queueCount; i++) {
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
+        HANDLE thread = InterlockedCompareExchangePointer(&queueWorker->threadHandle, NULL, NULL);
         #pragma warning(push)
         #pragma warning(disable:6387) // threadHandle is not NULL.
-        WaitForSingleObject(queueWorker->threadHandle, INFINITE);
-        ASSERT_FRE(CloseHandle(queueWorker->threadHandle));
-        queueWorker->threadHandle = NULL;
+        WaitForSingleObject(thread, INFINITE);
         #pragma warning(pop)
     }
 
     //
     // Cleanup helper threads after all workers have exited.
     //
+
+    ebpfThread = InterlockedCompareExchangePointer(&ebpfTestRunThread, NULL, NULL);
+    if (ebpfThread != NULL) {
+        ASSERT_FRE(WaitForSingleObject(ebpfThread, INFINITE) == WAIT_OBJECT_0);
+    }
 
     SetEvent(workersDoneEvent);
 
@@ -3668,6 +3755,17 @@ main(
     WaitForSingleObject(watchdogThread, INFINITE);
     ASSERT_FRE(CloseHandle(watchdogThread));
     watchdogThread = NULL;
+
+    // The watchdog polls these handles, so retain them until it has stopped.
+    for (UINT32 i = 0; i < queueCount; i++) {
+        HANDLE thread = InterlockedCompareExchangePointer(&queueWorkers[i].threadHandle, NULL, NULL);
+        ASSERT_FRE(CloseHandle(thread));
+        InterlockedExchangePointer(&queueWorkers[i].threadHandle, NULL);
+    }
+    if (ebpfThread != NULL) {
+        ASSERT_FRE(CloseHandle(ebpfThread));
+        InterlockedExchangePointer(&ebpfTestRunThread, NULL);
+    }
 
     free(queueWorkers);
 
