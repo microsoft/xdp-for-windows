@@ -298,7 +298,6 @@ typedef struct {
     HANDLE threadHandle;
     UINT32 queueId;
     ULONGLONG watchdogPerfCount;
-    BOOLEAN exited;
     SETUP_STATS setupStats;
 } QUEUE_WORKER;
 
@@ -324,7 +323,7 @@ CONST CHAR *watchdogCmd = "";
 CONST CHAR *powershellPrefix;
 XSK_INTERFACE_EBPF_PROGRAM sharedEbpfProgram;
 ULONGLONG ebpfTestRunWatchdogPerfCount;
-BOOLEAN ebpfTestRunWorkerExited = FALSE;
+HANDLE ebpfTestRunThread;
 
 //
 // Acquire a reference to the shared XSKMAP FD. Returns the FD if available,
@@ -628,7 +627,6 @@ EbpfTestRunWorkerFn(
     }
 
     TraceExit("-");
-    WriteBooleanRelease(&ebpfTestRunWorkerExited, TRUE);
     return 0;
 }
 
@@ -3193,7 +3191,6 @@ QueueWorkerFn(
     ASSERT_FRE(successPct >= successThresholdPercent);
 
     TraceExit("q[%u]", queueWorker->queueId);
-    WriteBooleanRelease(&queueWorker->exited, TRUE);
     return 0;
 }
 
@@ -3417,6 +3414,23 @@ WatchdogTimeout(
     exit(ERROR_TIMEOUT);
 }
 
+BOOLEAN
+IsWorkerRunning(
+    _In_opt_ HANDLE Thread
+    )
+{
+    DWORD result;
+
+    // A worker that has not started yet still consumes its watchdog budget.
+    if (Thread == NULL) {
+        return TRUE;
+    }
+
+    result = WaitForSingleObject(Thread, 0);
+    ASSERT_FRE(result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT);
+    return result == WAIT_TIMEOUT;
+}
+
 DWORD
 WINAPI
 WatchdogFn(
@@ -3441,7 +3455,7 @@ WatchdogFn(
 
         QueryPerformanceCounter((LARGE_INTEGER*)&perfCount);
         for (UINT32 i = 0; i < queueCount; i++) {
-            if (!ReadBooleanAcquire(&queueWorkers[i].exited) &&
+            if (IsWorkerRunning(queueWorkers[i].threadHandle) &&
                 (LONGLONG)(queueWorkers[i].watchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
                 CHAR workerName[32];
 
@@ -3449,7 +3463,7 @@ WatchdogFn(
                 WatchdogTimeout(workerName);
             }
         }
-        if (enableEbpf && !ReadBooleanAcquire(&ebpfTestRunWorkerExited) &&
+        if (enableEbpf && IsWorkerRunning(ebpfTestRunThread) &&
             (LONGLONG)(ebpfTestRunWatchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
             WatchdogTimeout("eBPF test-run worker");
         }
@@ -3587,7 +3601,6 @@ main(
 {
     HANDLE adminThread;
     HANDLE watchdogThread;
-    HANDLE ebpfTestRunThread = NULL;
     HANDLE* globalConcurrentThreads;
 
     WPP_INIT_TRACING(NULL);
@@ -3701,8 +3714,6 @@ main(
         #pragma warning(push)
         #pragma warning(disable:6387) // threadHandle is not NULL.
         WaitForSingleObject(queueWorker->threadHandle, INFINITE);
-        ASSERT_FRE(CloseHandle(queueWorker->threadHandle));
-        queueWorker->threadHandle = NULL;
         #pragma warning(pop)
     }
 
@@ -3712,7 +3723,6 @@ main(
 
     if (ebpfTestRunThread != NULL) {
         ASSERT_FRE(WaitForSingleObject(ebpfTestRunThread, INFINITE) == WAIT_OBJECT_0);
-        ASSERT_FRE(CloseHandle(ebpfTestRunThread));
     }
 
     SetEvent(workersDoneEvent);
@@ -3733,6 +3743,16 @@ main(
     WaitForSingleObject(watchdogThread, INFINITE);
     ASSERT_FRE(CloseHandle(watchdogThread));
     watchdogThread = NULL;
+
+    // The watchdog polls these handles, so retain them until it has stopped.
+    for (UINT32 i = 0; i < queueCount; i++) {
+        ASSERT_FRE(CloseHandle(queueWorkers[i].threadHandle));
+        queueWorkers[i].threadHandle = NULL;
+    }
+    if (ebpfTestRunThread != NULL) {
+        ASSERT_FRE(CloseHandle(ebpfTestRunThread));
+        ebpfTestRunThread = NULL;
+    }
 
     free(queueWorkers);
 
