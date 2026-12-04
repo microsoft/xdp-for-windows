@@ -3765,11 +3765,11 @@ main(
     for (UINT32 i = 0; i < queueCount; i++) {
         HANDLE thread = ReadPointerAcquire(&queueWorkers[i].threadHandle);
         ASSERT_FRE(CloseHandle(thread));
-        WritePointerRelease(&queueWorkers[i].threadHandle, NULL);
+        InterlockedExchangePointer(&queueWorkers[i].threadHandle, NULL);
     }
     if (ebpfThread != NULL) {
         ASSERT_FRE(CloseHandle(ebpfThread));
-        WritePointerRelease(&ebpfTestRunThread, NULL);
+        InterlockedExchangePointer(&ebpfTestRunThread, NULL);
     }
 
     free(queueWorkers);
