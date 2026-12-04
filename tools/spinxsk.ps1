@@ -31,7 +31,8 @@ more coverage for setup and cleanup.
     Minimum socket success rate, percent.
 
 .PARAMETER SetupTimeoutMs
-    Setup deadline in milliseconds; values above 500 report paired deadline measurements.
+    Setup deadline in milliseconds from fuzzer start. Values above 500 report
+    paired measurements using the timestamp of the first completed configuration.
 
 .PARAMETER CleanDatapath
     Avoid actions that invalidate the datapath.

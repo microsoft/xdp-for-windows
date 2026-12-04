@@ -65,6 +65,7 @@ CHAR *HELP =
 "   -Stats                Periodic socket statistics output\n"
 "                         Default: off\n"
 "   -SetupTimeoutMs <ms>  Socket setup deadline (500..5000); reports progress at 500 ms\n"
+"                         Deadlines share the fuzzer-start time; completion is timestamped\n"
 "                         Default: " STR_OF(DEFAULT_SETUP_TIMEOUT_MS) "\n"
 "   -Verbose              Verbose logging\n"
 "                         Default: off\n"
@@ -152,6 +153,7 @@ typedef struct {
     // failed with NOT_FOUND (interface transiently absent), else FALSE.
     //
     BOOLEAN lastBindNotFound;
+    volatile LONG64 completePerfCount;
     HANDLE completeEvent;
 } SCENARIO_CONFIG;
 
@@ -2793,6 +2795,11 @@ XskFuzzerWorkerFn(
         }
 
         if (ScenarioConfigComplete(scenarioConfig)) {
+            LARGE_INTEGER completePerfCount;
+
+            QueryPerformanceCounter(&completePerfCount);
+            InterlockedCompareExchange64(
+                &scenarioConfig->completePerfCount, completePerfCount.QuadPart, 0);
             if (WaitForSingleObject(scenarioConfig->completeEvent, 0) != WAIT_OBJECT_0) {
                 TraceVerbose("q[%u]f[0x%p]: marking socket setup complete",
                     queue->queueId, fuzzer->threadHandle);
@@ -2927,6 +2934,32 @@ TraceSetupDeadline(
 }
 
 DWORD
+GetSetupWaitTimeout(
+    _In_ ULONGLONG Deadline
+    )
+{
+    LARGE_INTEGER now;
+
+    QueryPerformanceCounter(&now);
+    if ((ULONGLONG)now.QuadPart >= Deadline) {
+        return 0;
+    }
+
+    return (DWORD)(((Deadline - (ULONGLONG)now.QuadPart) * 1000 + perfFreq - 1) / perfFreq);
+}
+
+BOOLEAN
+SetupCompletedByDeadline(
+    _In_ SCENARIO_CONFIG *Config,
+    _In_ ULONGLONG Deadline
+    )
+{
+    LONG64 completePerfCount = InterlockedCompareExchange64(&Config->completePerfCount, 0, 0);
+
+    return completePerfCount != 0 && (ULONGLONG)completePerfCount <= Deadline;
+}
+
+DWORD
 WINAPI
 QueueWorkerFn(
     _In_ VOID *ThreadParameter
@@ -2950,6 +2983,9 @@ QueueWorkerFn(
     while (!ReadBooleanNoFence(&done)) {
         QUEUE_CONTEXT *queue;
         DWORD ret;
+        ULONGLONG setupStart;
+        ULONGLONG earlyDeadline;
+        ULONGLONG finalDeadline;
 
         ++numIterations;
         TraceVerbose("q[%u]: iter %lu", queueWorker->queueId, numIterations);
@@ -2964,6 +3000,9 @@ QueueWorkerFn(
         //
         // Hand off socket/s to fuzzer threads.
         //
+        QueryPerformanceCounter((LARGE_INTEGER *)&setupStart);
+        earlyDeadline = setupStart + perfFreq * DEFAULT_SETUP_TIMEOUT_MS / 1000;
+        finalDeadline = setupStart + perfFreq * setupTimeoutMs / 1000;
         for (UINT32 i = 0; i < queue->fuzzerCount; i++) {
             queue->fuzzers[i].threadHandle =
                 CreateThread(NULL, 0, XskFuzzerWorkerFn, &queue->fuzzers[i], 0, NULL);
@@ -2973,33 +3012,30 @@ QueueWorkerFn(
         // Wait until fuzzers have successfully configured the socket/s.
         //
         TraceVerbose("q[%u]: waiting for sockets to be configured", queue->queueId);
-        ret = WaitForSingleObject(queue->scenarioConfig.completeEvent, DEFAULT_SETUP_TIMEOUT_MS);
+        ret = WaitForSingleObject(queue->scenarioConfig.completeEvent, GetSetupWaitTimeout(earlyDeadline));
         ASSERT_FRE(ret == WAIT_OBJECT_0 || ret == WAIT_TIMEOUT);
-        if (ret == WAIT_OBJECT_0) {
-            ++numEarlySetups;
+        if (SetupCompletedByDeadline(&queue->scenarioConfig, earlyDeadline)) {
+            ret = WAIT_OBJECT_0;
         } else {
-            ++numEarlyTimeouts;
+            ret = WAIT_TIMEOUT;
             if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS) {
                 HANDLE events[] = {queue->scenarioConfig.completeEvent, stopEvent};
 
                 TraceSetupDeadline(queue, DEFAULT_SETUP_TIMEOUT_MS);
                 ret = WaitForMultipleObjects(
-                    ARRAYSIZE(events), events, FALSE, setupTimeoutMs - DEFAULT_SETUP_TIMEOUT_MS);
+                    ARRAYSIZE(events), events, FALSE, GetSetupWaitTimeout(finalDeadline));
                 ASSERT_FRE(ret == WAIT_OBJECT_0 || ret == WAIT_OBJECT_0 + 1 || ret == WAIT_TIMEOUT);
-                if (ret == WAIT_OBJECT_0) {
-                    ++numRescuedSetups;
-                } else if (ret == WAIT_TIMEOUT) {
-                    ++numExtendedTimeouts;
+                if (ret != WAIT_OBJECT_0 + 1) {
+                    ret = SetupCompletedByDeadline(&queue->scenarioConfig, finalDeadline) ?
+                        WAIT_OBJECT_0 : WAIT_TIMEOUT;
+                }
+                if (ret == WAIT_TIMEOUT) {
                     TraceSetupDeadline(queue, setupTimeoutMs);
-                } else {
-                    ++numInterrupted;
                 }
             }
         }
 
         if (ret == WAIT_OBJECT_0) {
-            ++numSuccessfulSetups;
-
             //
             // Hand off configured socket/s to datapath thread/s.
             //
@@ -3038,13 +3074,6 @@ QueueWorkerFn(
                 queue->datapath2.threadHandle = NULL;
                 #pragma warning(pop)
             }
-        } else if (ReadBooleanNoFence(&queue->scenarioConfig.lastBindNotFound)) {
-            //
-            // The socket's last bind failed with NOT_FOUND: the interface was
-            // transiently absent (mid restart / XDP re-attach), not a genuine
-            // socket-setup failure. Exclude it.
-            //
-            ++numBindNotFoundSkipped;
         }
 
         //
@@ -3059,6 +3088,29 @@ QueueWorkerFn(
             ASSERT_FRE(CloseHandle(queue->fuzzers[i].threadHandle));
             queue->fuzzers[i].threadHandle = NULL;
             #pragma warning(pop)
+        }
+
+        if (SetupCompletedByDeadline(&queue->scenarioConfig, earlyDeadline)) {
+            ++numEarlySetups;
+            ++numSuccessfulSetups;
+        } else {
+            ++numEarlyTimeouts;
+            if (SetupCompletedByDeadline(&queue->scenarioConfig, finalDeadline)) {
+                ++numRescuedSetups;
+                ++numSuccessfulSetups;
+            } else if (ret == WAIT_OBJECT_0 + 1) {
+                ++numInterrupted;
+            } else if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS) {
+                ++numExtendedTimeouts;
+            }
+        }
+
+        if (!SetupCompletedByDeadline(&queue->scenarioConfig, finalDeadline) &&
+            ReadBooleanNoFence(&queue->scenarioConfig.lastBindNotFound)) {
+            //
+            // Exclude interface-absent failures, but never a timestamped success.
+            //
+            ++numBindNotFoundSkipped;
         }
 
         if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS && ret != WAIT_OBJECT_0 &&
