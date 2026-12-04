@@ -95,6 +95,8 @@ coverage. `-Stats` reports load attempts and calls to `bpf_prog_test_run_opts`;
 test calls may return errors because their inputs are fuzzed.
 The eBPF worker is monitored by the same watchdog as the queues, including
 during shutdown, and uses `-WatchdogCmd` to capture a dump or break on a stall.
+The ten-second queue watchdog measures lack of progress between completed setup,
+datapath, and fuzzer phases, rather than total iteration duration.
 
 One-time setup:
 
