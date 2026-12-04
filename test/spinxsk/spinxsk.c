@@ -320,7 +320,7 @@ ULONGLONG perfFreq;
 CONST CHAR *watchdogCmd = "";
 CONST CHAR *powershellPrefix;
 XSK_INTERFACE_EBPF_PROGRAM sharedEbpfProgram;
-ULONGLONG ebpfTestRunWatchdogPerfCount;
+volatile LONG64 ebpfTestRunWatchdogPerfCount;
 HANDLE ebpfTestRunThread;
 
 //
@@ -599,6 +599,17 @@ Exit:
     return Result;
 }
 
+VOID
+UpdateEbpfTestRunWatchdog(
+    VOID
+    )
+{
+    LARGE_INTEGER perfCount;
+
+    QueryPerformanceCounter(&perfCount);
+    InterlockedExchange64(&ebpfTestRunWatchdogPerfCount, perfCount.QuadPart);
+}
+
 DWORD
 WINAPI
 EbpfTestRunWorkerFn(
@@ -613,7 +624,7 @@ EbpfTestRunWorkerFn(
     TraceEnter("-");
 
     while (!ReadBooleanNoFence(&done)) {
-        QueryPerformanceCounter((LARGE_INTEGER *)&ebpfTestRunWatchdogPerfCount);
+        UpdateEbpfTestRunWatchdog();
         if (SUCCEEDED(FuzzProgTestRunXdpEbpfProgram())) {
             ++numTestCalls;
         }
@@ -3433,6 +3444,7 @@ WatchdogFn(
 {
     DWORD res;
     ULONGLONG perfCount;
+    LONG64 ebpfLastProgress;
     ULONGLONG watchdogTimeoutInCounts = perfFreq * WATCHDOG_THREAD_TIMEOUT_SEC;
 
     UNREFERENCED_PARAMETER(ThreadParameter);
@@ -3449,7 +3461,7 @@ WatchdogFn(
 
         QueryPerformanceCounter((LARGE_INTEGER*)&perfCount);
         for (UINT32 i = 0; i < queueCount; i++) {
-            if (IsWorkerRunning(queueWorkers[i].threadHandle) &&
+            if (IsWorkerRunning(ReadPointerAcquire(&queueWorkers[i].threadHandle)) &&
                 (LONGLONG)(queueWorkers[i].watchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
                 CHAR workerName[32];
 
@@ -3457,8 +3469,9 @@ WatchdogFn(
                 WatchdogTimeout(workerName);
             }
         }
-        if (enableEbpf && IsWorkerRunning(ebpfTestRunThread) &&
-            (LONGLONG)(ebpfTestRunWatchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
+        ebpfLastProgress = InterlockedCompareExchange64(&ebpfTestRunWatchdogPerfCount, 0, 0);
+        if (enableEbpf && IsWorkerRunning(ReadPointerAcquire(&ebpfTestRunThread)) &&
+            (LONGLONG)((ULONGLONG)ebpfLastProgress + watchdogTimeoutInCounts - perfCount) < 0) {
             WatchdogTimeout("eBPF test-run worker");
         }
     }
@@ -3657,7 +3670,7 @@ main(
     //
     // Create admin and watchdog thread for queue workers.
     //
-    QueryPerformanceCounter((LARGE_INTEGER *)&ebpfTestRunWatchdogPerfCount);
+    UpdateEbpfTestRunWatchdog();
     adminThread = CreateThread(NULL, 0, AdminFn, NULL, 0, NULL);
     ASSERT_FRE(adminThread);
     watchdogThread = CreateThread(NULL, 0, WatchdogFn, NULL, 0, NULL);
@@ -3665,8 +3678,9 @@ main(
 
     // Keep eBPF load/test-run/close latency independent of socket setup deadlines.
     if (enableEbpf) {
-        ebpfTestRunThread = CreateThread(NULL, 0, EbpfTestRunWorkerFn, NULL, 0, NULL);
-        ASSERT_FRE(ebpfTestRunThread != NULL);
+        HANDLE thread = CreateThread(NULL, 0, EbpfTestRunWorkerFn, NULL, 0, NULL);
+        ASSERT_FRE(thread != NULL);
+        WritePointerRelease(&ebpfTestRunThread, thread);
     }
 
     //
@@ -3685,9 +3699,9 @@ main(
     //
     for (UINT32 i = 0; i < queueCount; i++) {
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
-        queueWorker->threadHandle =
-            CreateThread(NULL, 0, QueueWorkerFn, queueWorker, 0, NULL);
-        ASSERT_FRE(queueWorker->threadHandle != NULL);
+        HANDLE thread = CreateThread(NULL, 0, QueueWorkerFn, queueWorker, 0, NULL);
+        ASSERT_FRE(thread != NULL);
+        WritePointerRelease(&queueWorker->threadHandle, thread);
     }
 
     //
