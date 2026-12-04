@@ -3608,6 +3608,7 @@ main(
 {
     HANDLE adminThread;
     HANDLE watchdogThread;
+    HANDLE ebpfThread;
     HANDLE* globalConcurrentThreads;
 
     WPP_INIT_TRACING(NULL);
@@ -3720,9 +3721,10 @@ main(
     TraceVerbose("main: waiting for workers...");
     for (UINT32 i = 0; i < queueCount; i++) {
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
+        HANDLE thread = ReadPointerAcquire(&queueWorker->threadHandle);
         #pragma warning(push)
         #pragma warning(disable:6387) // threadHandle is not NULL.
-        WaitForSingleObject(queueWorker->threadHandle, INFINITE);
+        WaitForSingleObject(thread, INFINITE);
         #pragma warning(pop)
     }
 
@@ -3730,8 +3732,9 @@ main(
     // Cleanup helper threads after all workers have exited.
     //
 
-    if (ebpfTestRunThread != NULL) {
-        ASSERT_FRE(WaitForSingleObject(ebpfTestRunThread, INFINITE) == WAIT_OBJECT_0);
+    ebpfThread = ReadPointerAcquire(&ebpfTestRunThread);
+    if (ebpfThread != NULL) {
+        ASSERT_FRE(WaitForSingleObject(ebpfThread, INFINITE) == WAIT_OBJECT_0);
     }
 
     SetEvent(workersDoneEvent);
@@ -3755,12 +3758,13 @@ main(
 
     // The watchdog polls these handles, so retain them until it has stopped.
     for (UINT32 i = 0; i < queueCount; i++) {
-        ASSERT_FRE(CloseHandle(queueWorkers[i].threadHandle));
-        queueWorkers[i].threadHandle = NULL;
+        HANDLE thread = ReadPointerAcquire(&queueWorkers[i].threadHandle);
+        ASSERT_FRE(CloseHandle(thread));
+        WritePointerRelease(&queueWorkers[i].threadHandle, NULL);
     }
-    if (ebpfTestRunThread != NULL) {
-        ASSERT_FRE(CloseHandle(ebpfTestRunThread));
-        ebpfTestRunThread = NULL;
+    if (ebpfThread != NULL) {
+        ASSERT_FRE(CloseHandle(ebpfThread));
+        WritePointerRelease(&ebpfTestRunThread, NULL);
     }
 
     free(queueWorkers);
