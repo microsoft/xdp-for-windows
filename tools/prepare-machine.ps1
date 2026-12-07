@@ -428,7 +428,17 @@ if ($Cleanup) {
         # Disable TDX and NetBT. These legacy TDI drivers cause NDIS control
         # path hangs during driver install/uninstall stress.
         foreach ($svc in @("tdx", "netbt")) {
-            $startValue = (Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$svc" -Name Start -ErrorAction SilentlyContinue).Start
+            $servicePath = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
+            if (!(Test-Path -LiteralPath $servicePath)) {
+                Write-Verbose "$svc is not installed; skipping"
+                continue
+            }
+            $serviceProperties = Get-ItemProperty -LiteralPath $servicePath
+            if ($null -eq $serviceProperties.PSObject.Properties["Start"]) {
+                Write-Verbose "$svc has no Start value; skipping"
+                continue
+            }
+            $startValue = $serviceProperties.Start
             if ($startValue -ne 4) {
                 Write-Verbose "Disabling $svc (current Start=$startValue)"
                 reg.exe add "HKLM\SYSTEM\CurrentControlSet\Services\$svc" /v Start /d 4 /t REG_DWORD /f | Write-Verbose
