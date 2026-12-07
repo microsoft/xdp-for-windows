@@ -322,7 +322,7 @@ ULONGLONG perfFreq;
 CONST CHAR *watchdogCmd = "";
 CONST CHAR *powershellPrefix;
 XSK_INTERFACE_EBPF_PROGRAM sharedEbpfProgram;
-volatile LONG64 ebpfTestRunWatchdogPerfCount;
+LONG64 ebpfTestRunWatchdogPerfCount;
 HANDLE ebpfTestRunThread;
 
 //
@@ -609,7 +609,7 @@ UpdateEbpfTestRunWatchdog(
     LARGE_INTEGER perfCount;
 
     QueryPerformanceCounter(&perfCount);
-    WriteRelease64(&ebpfTestRunWatchdogPerfCount, perfCount.QuadPart);
+    WriteNoFence64(&ebpfTestRunWatchdogPerfCount, perfCount.QuadPart);
 }
 
 DWORD
@@ -3466,8 +3466,9 @@ WatchdogFn(
         TraceVerbose("watchdog iter");
 
         QueryPerformanceCounter((LARGE_INTEGER*)&perfCount);
+        // Handles and heartbeats are independent observations, not publication of other state.
         for (UINT32 i = 0; i < queueCount; i++) {
-            if (IsWorkerRunning(ReadPointerAcquire(&queueWorkers[i].threadHandle)) &&
+            if (IsWorkerRunning(ReadPointerNoFence(&queueWorkers[i].threadHandle)) &&
                 (LONGLONG)(queueWorkers[i].watchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
                 CHAR workerName[32];
 
@@ -3475,8 +3476,8 @@ WatchdogFn(
                 WatchdogTimeout(workerName);
             }
         }
-        ebpfLastProgress = ReadAcquire64(&ebpfTestRunWatchdogPerfCount);
-        if (enableEbpf && IsWorkerRunning(ReadPointerAcquire(&ebpfTestRunThread)) &&
+        ebpfLastProgress = ReadNoFence64(&ebpfTestRunWatchdogPerfCount);
+        if (enableEbpf && IsWorkerRunning(ReadPointerNoFence(&ebpfTestRunThread)) &&
             (LONGLONG)((ULONGLONG)ebpfLastProgress + watchdogTimeoutInCounts - perfCount) < 0) {
             WatchdogTimeout("eBPF test-run worker");
         }
@@ -3688,7 +3689,7 @@ main(
     if (enableEbpf) {
         HANDLE thread = CreateThread(NULL, 0, EbpfTestRunWorkerFn, NULL, 0, NULL);
         ASSERT_FRE(thread != NULL);
-        WritePointerRelease(&ebpfTestRunThread, thread);
+        WritePointerNoFence(&ebpfTestRunThread, thread);
     }
 
     //
@@ -3709,7 +3710,7 @@ main(
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
         HANDLE thread = CreateThread(NULL, 0, QueueWorkerFn, queueWorker, 0, NULL);
         ASSERT_FRE(thread != NULL);
-        WritePointerRelease(&queueWorker->threadHandle, thread);
+        WritePointerNoFence(&queueWorker->threadHandle, thread);
     }
 
     //
@@ -3726,7 +3727,7 @@ main(
     TraceVerbose("main: waiting for workers...");
     for (UINT32 i = 0; i < queueCount; i++) {
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
-        HANDLE thread = ReadPointerAcquire(&queueWorker->threadHandle);
+        HANDLE thread = ReadPointerNoFence(&queueWorker->threadHandle);
         #pragma warning(push)
         #pragma warning(disable:6387) // threadHandle is not NULL.
         WaitForSingleObject(thread, INFINITE);
@@ -3737,7 +3738,7 @@ main(
     // Cleanup helper threads after all workers have exited.
     //
 
-    ebpfThread = ReadPointerAcquire(&ebpfTestRunThread);
+    ebpfThread = ReadPointerNoFence(&ebpfTestRunThread);
     if (ebpfThread != NULL) {
         ASSERT_FRE(WaitForSingleObject(ebpfThread, INFINITE) == WAIT_OBJECT_0);
     }
@@ -3763,7 +3764,7 @@ main(
 
     // The watchdog polls these handles, so retain them until it has stopped.
     for (UINT32 i = 0; i < queueCount; i++) {
-        HANDLE thread = ReadPointerAcquire(&queueWorkers[i].threadHandle);
+        HANDLE thread = ReadPointerNoFence(&queueWorkers[i].threadHandle);
         ASSERT_FRE(CloseHandle(thread));
     }
     if (ebpfThread != NULL) {
