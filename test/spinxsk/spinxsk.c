@@ -53,6 +53,7 @@
 #define DEFAULT_FUZZER_COUNT 3
 #define DEFAULT_GLOBAL_CONCURRENT_WORKERS_COUNT 2
 #define DEFAULT_SUCCESS_THRESHOLD 50
+#define WINDOWS_11_24H2_BUILD 26100
 
 CHAR *HELP =
 "spinxsk.exe -IfIndex <ifindex> [OPTIONS]\n"
@@ -302,7 +303,7 @@ BOOLEAN done = FALSE;
 BOOLEAN extraStats = FALSE;
 BOOLEAN enableEbpf = FALSE;
 BOOLEAN useFnmp = FALSE;
-BOOLEAN requireContiguousHeaders = FALSE;
+BOOLEAN useDownlevelFnmpIpHeaderMitigation = FALSE;
 UINT8 successThresholdPercent = DEFAULT_SUCCESS_THRESHOLD;
 HANDLE stopEvent;
 HANDLE workersDoneEvent;
@@ -2455,7 +2456,7 @@ BuildRandomFnmpDataBuffers(
     *NumBuffers = (RandUlong() % min(*NumBuffers, 3)) + 1;
 
     //
-    // Ensure the first MDL covers headers that NDIS/tcpip read without
+    // Ensure the first MDL covers headers that NDIS/TCPIP read without
     // MDL-chain traversal. The minimum depends on what the frame contains.
     //
     UINT32 minFirstBufferData = 0;
@@ -2463,19 +2464,17 @@ BuildRandomFnmpDataBuffers(
         const ETHERNET_HEADER *eth = (const ETHERNET_HEADER *)(Frame + Backfill);
         UINT16 etherType = ntohs(eth->Type);
 
-        // NDIS ndisParseReceivedNBL checks 14 bytes for DIX Ethernet.
+        // Keep the Ethernet header contiguous for NDIS.
         minFirstBufferData = sizeof(ETHERNET_HEADER);
 
-        if (etherType <= 0x600) {
-            // 802.3: NDIS SNAP/LLC path reads 8 bytes past Ethernet header.
-            minFirstBufferData = sizeof(ETHERNET_HEADER) + 8;
-        } else if (etherType == 0x8100) {
-            // VLAN: NDIS checks 18 bytes.
-            minFirstBufferData = sizeof(ETHERNET_HEADER) + 4;
+        if (etherType < ETHERNET_TYPE_MINIMUM) {
+            minFirstBufferData += sizeof(SNAP_HEADER);
+        } else if (etherType == ETHERNET_TYPE_802_1Q) {
+            minFirstBufferData += sizeof(VLAN_TAG);
         }
 
-        if (requireContiguousHeaders) {
-            // WS2022 tcpip fast-paths IPv4/IPv6 header reads.
+        if (useDownlevelFnmpIpHeaderMitigation) {
+            // Older TCPIP fast-paths read fixed IPv4/IPv6 headers directly.
             if (etherType == ETHERNET_TYPE_IPV4) {
                 minFirstBufferData = sizeof(ETHERNET_HEADER) + sizeof(IPV4_HEADER);
             } else if (etherType == ETHERNET_TYPE_IPV6) {
@@ -3429,10 +3428,11 @@ main(
         ASSERT_FRE(rtlGetVersion != NULL);
         osVersionInfo.dwOSVersionInfoSize = sizeof(osVersionInfo);
         ASSERT_FRE(NT_SUCCESS(rtlGetVersion(&osVersionInfo)));
-        requireContiguousHeaders =
+        // NTDDI predicates are kernel-only; query the real build without manifest versioning.
+        useDownlevelFnmpIpHeaderMitigation =
             osVersionInfo.dwMajorVersion < 10 ||
             (osVersionInfo.dwMajorVersion == 10 && osVersionInfo.dwMinorVersion == 0 &&
-                osVersionInfo.dwBuildNumber < 26100);
+                osVersionInfo.dwBuildNumber < WINDOWS_11_24H2_BUILD);
     }
 
     powershellPrefix = GetPowershellPrefix();
