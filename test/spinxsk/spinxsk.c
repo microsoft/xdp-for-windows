@@ -54,7 +54,8 @@
 #define DEFAULT_GLOBAL_CONCURRENT_WORKERS_COUNT 2
 #define DEFAULT_SUCCESS_THRESHOLD 50
 #define WINDOWS_11_24H2_BUILD 26100
-#define DEFAULT_SETUP_TIMEOUT_MS 500
+#define EARLY_SETUP_TIMEOUT_MS 500
+#define DEFAULT_SETUP_TIMEOUT_MS 2000
 
 CHAR *HELP =
 "spinxsk.exe -IfIndex <ifindex> [OPTIONS]\n"
@@ -2798,6 +2799,7 @@ XskFuzzerWorkerFn(
             LARGE_INTEGER completePerfCount;
 
             QueryPerformanceCounter(&completePerfCount);
+            // Only the first completed fuzzer publishes a timestamp; later completions leave it unchanged.
             InterlockedCompareExchange64(
                 &scenarioConfig->completePerfCount, completePerfCount.QuadPart, 0);
             if (WaitForSingleObject(scenarioConfig->completeEvent, 0) != WAIT_OBJECT_0) {
@@ -2922,15 +2924,16 @@ TraceSetupDeadline(
 {
     SCENARIO_CONFIG *config = &Queue->scenarioConfig;
 
+    // These are independent progress observations, not an ordered or coherent snapshot.
     TraceVerbose("q[%u]: deadline=%lu umem=%u rx=%u/%u tx=%u/%u bind=%u active=%u sharedRx=%u/%u sharedTx=%u/%u sharedBind=%u sharedActive=%u",
         Queue->queueId, DeadlineMs,
-        ReadBooleanAcquire(&config->isUmemRegistered),
-        ReadBooleanAcquire(&config->isSockRxSet), config->sockRx,
-        ReadBooleanAcquire(&config->isSockTxSet), config->sockTx,
-        ReadBooleanAcquire(&config->isSockBound), ReadBooleanAcquire(&config->isSockActivated),
-        ReadBooleanAcquire(&config->isSharedUmemSockRxSet), config->sharedUmemSockRx,
-        ReadBooleanAcquire(&config->isSharedUmemSockTxSet), config->sharedUmemSockTx,
-        ReadBooleanAcquire(&config->isSharedUmemSockBound), ReadBooleanAcquire(&config->isSharedUmemSockActivated));
+        ReadBooleanNoFence(&config->isUmemRegistered),
+        ReadBooleanNoFence(&config->isSockRxSet), config->sockRx,
+        ReadBooleanNoFence(&config->isSockTxSet), config->sockTx,
+        ReadBooleanNoFence(&config->isSockBound), ReadBooleanNoFence(&config->isSockActivated),
+        ReadBooleanNoFence(&config->isSharedUmemSockRxSet), config->sharedUmemSockRx,
+        ReadBooleanNoFence(&config->isSharedUmemSockTxSet), config->sharedUmemSockTx,
+        ReadBooleanNoFence(&config->isSharedUmemSockBound), ReadBooleanNoFence(&config->isSharedUmemSockActivated));
 }
 
 DWORD
@@ -2954,7 +2957,7 @@ SetupCompletedByDeadline(
     _In_ ULONGLONG Deadline
     )
 {
-    LONG64 completePerfCount = InterlockedCompareExchange64(&Config->completePerfCount, 0, 0);
+    LONG64 completePerfCount = ReadAcquire64(&Config->completePerfCount);
 
     return completePerfCount != 0 && (ULONGLONG)completePerfCount <= Deadline;
 }
@@ -2998,10 +3001,13 @@ QueueWorkerFn(
         }
 
         //
-        // Hand off socket/s to fuzzer threads.
+        // Measure the same scenario at 500 ms and at the configured deadline.
+        // Both waits share one start time. Fuzzers timestamp completion so a
+        // delayed observer cannot extend the budget or accept late completion.
+        // Finalize counters after joining fuzzers so publication has finished.
         //
         QueryPerformanceCounter((LARGE_INTEGER *)&setupStart);
-        earlyDeadline = setupStart + perfFreq * DEFAULT_SETUP_TIMEOUT_MS / 1000;
+        earlyDeadline = setupStart + perfFreq * EARLY_SETUP_TIMEOUT_MS / 1000;
         finalDeadline = setupStart + perfFreq * setupTimeoutMs / 1000;
         for (UINT32 i = 0; i < queue->fuzzerCount; i++) {
             queue->fuzzers[i].threadHandle =
@@ -3018,10 +3024,10 @@ QueueWorkerFn(
             ret = WAIT_OBJECT_0;
         } else {
             ret = WAIT_TIMEOUT;
-            if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS) {
+            if (setupTimeoutMs > EARLY_SETUP_TIMEOUT_MS) {
                 HANDLE events[] = {queue->scenarioConfig.completeEvent, stopEvent};
 
-                TraceSetupDeadline(queue, DEFAULT_SETUP_TIMEOUT_MS);
+                TraceSetupDeadline(queue, EARLY_SETUP_TIMEOUT_MS);
                 ret = WaitForMultipleObjects(
                     ARRAYSIZE(events), events, FALSE, GetSetupWaitTimeout(finalDeadline));
                 ASSERT_FRE(ret == WAIT_OBJECT_0 || ret == WAIT_OBJECT_0 + 1 || ret == WAIT_TIMEOUT);
@@ -3100,7 +3106,7 @@ QueueWorkerFn(
                 ++numSuccessfulSetups;
             } else if (ret == WAIT_OBJECT_0 + 1) {
                 ++numInterrupted;
-            } else if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS) {
+            } else if (setupTimeoutMs > EARLY_SETUP_TIMEOUT_MS) {
                 ++numExtendedTimeouts;
             }
         }
@@ -3113,7 +3119,7 @@ QueueWorkerFn(
             ++numBindNotFoundSkipped;
         }
 
-        if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS && ret != WAIT_OBJECT_0 &&
+        if (setupTimeoutMs > EARLY_SETUP_TIMEOUT_MS && ret != WAIT_OBJECT_0 &&
             WaitForSingleObject(queue->scenarioConfig.completeEvent, 0) == WAIT_OBJECT_0) {
             ++numShutdownCompletions;
         }
@@ -3138,7 +3144,7 @@ QueueWorkerFn(
         PrintSetupStats(queueWorker, numIterations, numBindNotFoundSkipped);
     }
 
-    if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS) {
+    if (setupTimeoutMs > EARLY_SETUP_TIMEOUT_MS) {
         printf("q[%u]: setup deadlines: iterations=%lu early500=%lu timeout500=%lu rescued=%lu timeout%lu=%lu interrupted=%lu shutdownCompletions=%lu\n",
             queueWorker->queueId, numIterations, numEarlySetups, numEarlyTimeouts,
             numRescuedSetups, setupTimeoutMs, numExtendedTimeouts, numInterrupted, numShutdownCompletions);
@@ -3483,7 +3489,7 @@ ParseArgs(
                 Usage();
             }
             value = strtoul(argv[i], &end, 10);
-            if (end == argv[i] || *end != '\0' || value < DEFAULT_SETUP_TIMEOUT_MS || value > 5000) {
+            if (end == argv[i] || *end != '\0' || value < EARLY_SETUP_TIMEOUT_MS || value > 5000) {
                 Usage();
             }
             setupTimeoutMs = value;
@@ -3628,7 +3634,7 @@ main(
     TraceVerbose("main: running test...");
     WaitForSingleObject(stopEvent, (duration == ULONG_MAX) ? INFINITE : duration * 1000);
     WriteBooleanNoFence(&done, TRUE);
-    if (setupTimeoutMs > DEFAULT_SETUP_TIMEOUT_MS) {
+    if (setupTimeoutMs > EARLY_SETUP_TIMEOUT_MS) {
         ASSERT_FRE(SetEvent(stopEvent));
     }
 

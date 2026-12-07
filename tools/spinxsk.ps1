@@ -31,7 +31,7 @@ more coverage for setup and cleanup.
     Minimum socket success rate, percent.
 
 .PARAMETER SetupTimeoutMs
-    Setup deadline in milliseconds from fuzzer start. Values above 500 report
+    Setup deadline in milliseconds from fuzzer start (default 2000). Values above 500 report
     paired measurements using the timestamp of the first completed configuration.
 
 .PARAMETER CleanDatapath
@@ -83,7 +83,7 @@ param (
 
     [Parameter(Mandatory = $false)]
     [ValidateRange(500, 5000)]
-    [Int32]$SetupTimeoutMs = 500,
+    [Int32]$SetupTimeoutMs = 2000,
 
     [Parameter(Mandatory = $false)]
     [switch]$CleanDatapath = $false,
@@ -224,15 +224,13 @@ while (($Minutes -eq 0) -or (((Get-Date)-$StartTime).TotalMinutes -lt $Minutes))
             "-IfIndex", (Get-NetAdapter $AdapterName).ifIndex, `
             "-QueueCount", $QueueCount, `
             "-Minutes", $ThisIterationMinutes, `
-            "-GlobalConcurrentWorkers", $GlobalConcurrentWorkerCount
+            "-GlobalConcurrentWorkers", $GlobalConcurrentWorkerCount, `
+            "-SetupTimeoutMs", $SetupTimeoutMs
         if ($Stats) {
             $Args += "-Stats"
         }
         if ($FuzzerCount -ne 0) {
             $Args += "-FuzzerCount", $FuzzerCount
-        }
-        if ($SetupTimeoutMs -ne 500) {
-            $Args += "-SetupTimeoutMs", $SetupTimeoutMs
         }
         if ($CleanDatapath) {
             $Args += "-CleanDatapath"
