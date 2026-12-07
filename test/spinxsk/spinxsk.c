@@ -154,7 +154,7 @@ typedef struct {
     // failed with NOT_FOUND (interface transiently absent), else FALSE.
     //
     BOOLEAN lastBindNotFound;
-    volatile LONG64 completePerfCount;
+    LONG64 completePerfCount;
     HANDLE completeEvent;
 } SCENARIO_CONFIG;
 
