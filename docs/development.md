@@ -86,10 +86,10 @@ After the test, convert the logs:
 .\tools\log.ps1 -Convert -Name xdpfunc
 ```
 
-### Running spinxsk
+### Running SpinXsk
 
-spinxsk stresses socket setup, packet processing, and teardown under randomized
-configuration changes. See the [spinxsk guide](spinxsk.md) for purpose, remote
+SpinXsk stresses socket setup, packet processing, and teardown under randomized
+configuration changes. See the [SpinXsk guide](spinxsk.md) for purpose, remote
 setup, usage, statistics, and failure investigation.
 
 ## Configuration

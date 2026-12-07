@@ -1,6 +1,6 @@
-# spinxsk stress testing
+# SpinXsk stress testing
 
-spinxsk repeatedly creates, configures, activates, exercises, and closes AF_XDP
+SpinXsk repeatedly creates, configures, activates, exercises, and closes AF_XDP
 sockets while other threads change interface state and inject traffic. It is
 intended to expose lifetime, synchronization, error-handling, and resource
 failures, not to measure throughput or reproduce a deterministic packet stream.
