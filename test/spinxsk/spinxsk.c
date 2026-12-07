@@ -609,7 +609,7 @@ UpdateEbpfTestRunWatchdog(
     LARGE_INTEGER perfCount;
 
     QueryPerformanceCounter(&perfCount);
-    InterlockedExchange64(&ebpfTestRunWatchdogPerfCount, perfCount.QuadPart);
+    WriteRelease64(&ebpfTestRunWatchdogPerfCount, perfCount.QuadPart);
 }
 
 DWORD
@@ -3688,7 +3688,7 @@ main(
     if (enableEbpf) {
         HANDLE thread = CreateThread(NULL, 0, EbpfTestRunWorkerFn, NULL, 0, NULL);
         ASSERT_FRE(thread != NULL);
-        InterlockedExchangePointer(&ebpfTestRunThread, thread);
+        WritePointerRelease(&ebpfTestRunThread, thread);
     }
 
     //
@@ -3709,7 +3709,7 @@ main(
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
         HANDLE thread = CreateThread(NULL, 0, QueueWorkerFn, queueWorker, 0, NULL);
         ASSERT_FRE(thread != NULL);
-        InterlockedExchangePointer(&queueWorker->threadHandle, thread);
+        WritePointerRelease(&queueWorker->threadHandle, thread);
     }
 
     //
@@ -3765,11 +3765,9 @@ main(
     for (UINT32 i = 0; i < queueCount; i++) {
         HANDLE thread = ReadPointerAcquire(&queueWorkers[i].threadHandle);
         ASSERT_FRE(CloseHandle(thread));
-        InterlockedExchangePointer(&queueWorkers[i].threadHandle, NULL);
     }
     if (ebpfThread != NULL) {
         ASSERT_FRE(CloseHandle(ebpfThread));
-        InterlockedExchangePointer(&ebpfTestRunThread, NULL);
     }
 
     free(queueWorkers);
