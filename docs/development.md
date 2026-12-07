@@ -88,48 +88,9 @@ After the test, convert the logs:
 
 ### Running spinxsk
 
-With eBPF enabled, a separate worker continuously loads, test-runs, and closes
-programs concurrently with socket setup and traffic. This keeps eBPF program
-loading latency out of the socket setup deadline without disabling test-run
-coverage. `-Stats` reports load attempts and calls to `bpf_prog_test_run_opts`;
-test calls may return errors because their inputs are fuzzed.
-The eBPF worker is monitored by the same watchdog as the queues, including
-during shutdown, and uses `-WatchdogCmd` to capture a dump or break on a stall.
-
-One-time setup:
-
-```Powershell
-.\tools\prepare-machine.ps1 -ForSpinxskTest
-```
-
-Optionally, disable the legacy TDX/TDI driver stack for greater reliability:
-```Powershell
-#
-# Disable TDX and its dependent service NetBT. These drivers are implicated in
-# some NDIS control path hangs.
-#
-reg.exe add HKLM\SYSTEM\CurrentControlSet\Services\netbt /v Start /d 4 /t REG_DWORD /f
-reg.exe add HKLM\SYSTEM\CurrentControlSet\Services\tdx /v Start /d 4 /t REG_DWORD /f
-shutdown.exe /r /f /t 0
-```
-
-Running the test:
-
-```Powershell
-.\tools\spinxsk.ps1 -XdpmpPollProvider FNDIS -QueueCount 2 -Minutes 100
-```
-
-Or, to run until ctrl+c is pressed:
-
-```Powershell
-.\tools\spinxsk.ps1 -XdpmpPollProvider FNDIS -QueueCount 2
-```
-
-After the test, convert the logs:
-
-```Powershell
-.\tools\log.ps1 -Convert -Name spinxsk
-```
+spinxsk stresses socket setup, packet processing, and teardown under randomized
+configuration changes. See the [spinxsk guide](spinxsk.md) for purpose, remote
+setup, usage, statistics, and failure investigation.
 
 ## Configuration
 

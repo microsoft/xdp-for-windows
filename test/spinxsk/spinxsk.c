@@ -3467,7 +3467,7 @@ WatchdogFn(
 
         QueryPerformanceCounter((LARGE_INTEGER*)&perfCount);
         for (UINT32 i = 0; i < queueCount; i++) {
-            if (IsWorkerRunning(InterlockedCompareExchangePointer(&queueWorkers[i].threadHandle, NULL, NULL)) &&
+            if (IsWorkerRunning(ReadPointerAcquire(&queueWorkers[i].threadHandle)) &&
                 (LONGLONG)(queueWorkers[i].watchdogPerfCount + watchdogTimeoutInCounts - perfCount) < 0) {
                 CHAR workerName[32];
 
@@ -3475,8 +3475,8 @@ WatchdogFn(
                 WatchdogTimeout(workerName);
             }
         }
-        ebpfLastProgress = InterlockedCompareExchange64(&ebpfTestRunWatchdogPerfCount, 0, 0);
-        if (enableEbpf && IsWorkerRunning(InterlockedCompareExchangePointer(&ebpfTestRunThread, NULL, NULL)) &&
+        ebpfLastProgress = ReadAcquire64(&ebpfTestRunWatchdogPerfCount);
+        if (enableEbpf && IsWorkerRunning(ReadPointerAcquire(&ebpfTestRunThread)) &&
             (LONGLONG)((ULONGLONG)ebpfLastProgress + watchdogTimeoutInCounts - perfCount) < 0) {
             WatchdogTimeout("eBPF test-run worker");
         }
@@ -3726,7 +3726,7 @@ main(
     TraceVerbose("main: waiting for workers...");
     for (UINT32 i = 0; i < queueCount; i++) {
         QUEUE_WORKER *queueWorker = &queueWorkers[i];
-        HANDLE thread = InterlockedCompareExchangePointer(&queueWorker->threadHandle, NULL, NULL);
+        HANDLE thread = ReadPointerAcquire(&queueWorker->threadHandle);
         #pragma warning(push)
         #pragma warning(disable:6387) // threadHandle is not NULL.
         WaitForSingleObject(thread, INFINITE);
@@ -3737,7 +3737,7 @@ main(
     // Cleanup helper threads after all workers have exited.
     //
 
-    ebpfThread = InterlockedCompareExchangePointer(&ebpfTestRunThread, NULL, NULL);
+    ebpfThread = ReadPointerAcquire(&ebpfTestRunThread);
     if (ebpfThread != NULL) {
         ASSERT_FRE(WaitForSingleObject(ebpfThread, INFINITE) == WAIT_OBJECT_0);
     }
@@ -3763,7 +3763,7 @@ main(
 
     // The watchdog polls these handles, so retain them until it has stopped.
     for (UINT32 i = 0; i < queueCount; i++) {
-        HANDLE thread = InterlockedCompareExchangePointer(&queueWorkers[i].threadHandle, NULL, NULL);
+        HANDLE thread = ReadPointerAcquire(&queueWorkers[i].threadHandle);
         ASSERT_FRE(CloseHandle(thread));
         InterlockedExchangePointer(&queueWorkers[i].threadHandle, NULL);
     }
