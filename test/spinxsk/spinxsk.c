@@ -2467,7 +2467,7 @@ BuildRandomFnmpDataBuffers(
         // Keep the Ethernet header contiguous for NDIS.
         minFirstBufferData = sizeof(ETHERNET_HEADER);
 
-        if (etherType < ETHERNET_TYPE_MINIMUM) {
+        if (etherType <= ETHERNET_TYPE_MINIMUM) {
             minFirstBufferData += sizeof(SNAP_HEADER);
         } else if (etherType == ETHERNET_TYPE_802_1Q) {
             minFirstBufferData += sizeof(VLAN_TAG);
