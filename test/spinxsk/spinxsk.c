@@ -2957,7 +2957,7 @@ SetupCompletedByDeadline(
     _In_ ULONGLONG Deadline
     )
 {
-    LONG64 completePerfCount = ReadAcquire64(&Config->completePerfCount);
+    LONG64 completePerfCount = ReadNoFence64(&Config->completePerfCount);
 
     return completePerfCount != 0 && (ULONGLONG)completePerfCount <= Deadline;
 }
@@ -3634,9 +3634,7 @@ main(
     TraceVerbose("main: running test...");
     WaitForSingleObject(stopEvent, (duration == ULONG_MAX) ? INFINITE : duration * 1000);
     WriteBooleanNoFence(&done, TRUE);
-    if (setupTimeoutMs > EARLY_SETUP_TIMEOUT_MS) {
-        ASSERT_FRE(SetEvent(stopEvent));
-    }
+    ASSERT_FRE(SetEvent(stopEvent));
 
     //
     // Wait on each queue worker to return.
