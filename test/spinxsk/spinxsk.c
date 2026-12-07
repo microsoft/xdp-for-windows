@@ -2957,7 +2957,8 @@ SetupCompletedByDeadline(
     _In_ ULONGLONG Deadline
     )
 {
-    LONG64 completePerfCount = ReadNoFence64(&Config->completePerfCount);
+    // Acquire setup state even if the fuzzer's event signal lags its timestamp.
+    LONG64 completePerfCount = ReadAcquire64(&Config->completePerfCount);
 
     return completePerfCount != 0 && (ULONGLONG)completePerfCount <= Deadline;
 }
