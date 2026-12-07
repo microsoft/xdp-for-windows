@@ -55,3 +55,65 @@ Some of our 1ES managed images have extra configuration applied during image cre
 2. Once the PR is approved, the author should navigate to the [Azure portal](https://ms.portal.azure.com/) and update each 1ES image with the new JSON. It may take several hours for the 1ES images to be rebuilt with the new configuration.
 3. The author should then re-run GitHub actions on the pipelines and validate the new configuration has taken effect.
 4. The author completes the PR.
+
+## Investigating disconnected CI agents
+
+A lost-agent or runner-disconnected result is not proof of a system bugcheck.
+The same symptom can follow a reboot, process crash, resource exhaustion, or
+host/network failure. When the agent disappears before uploading logs, arrange
+to preserve a reproduction VM instead of repeatedly rerunning without evidence.
+
+### Triage the available evidence
+
+- Record the run and attempt, source revision, failing job configuration, image
+  version, and failure time. Check the last completed step and any annotations.
+- Inspect uploaded logs and dumps first. A watchdog live dump is not itself a
+  bugcheck dump, and a successful image rebuild does not prove that the guest
+  OS build is current.
+- Compare the affected OS/architecture combinations and recent image or setup
+  changes. Do not assume that superficially similar disconnects have one cause.
+
+### Arrange a temporary debug hold
+
+The current operational instructions are maintained by 1ES:
+
+- [Hold a machine for debugging](https://eng.ms/docs/coreai/devdiv/one-engineering-system-1es/1es-docs/1es-hosted-azure-devops-pools/hold-machine-for-debugging.html).
+- [Restart FAQ and restart-specific capture guidance](https://eng.ms/docs/coreai/devdiv/one-engineering-system-1es/1es-docs/1es-hosted-azure-devops-pools/debugging-restarts.html#debugging-a-restart).
+
+These pages require Microsoft-internal access. Use them for current eligibility,
+controls, access methods, and lease management rather than copying provider API
+payloads into this repository.
+
+1. Coordinate with the pool owner. Configure a small, time-bounded debug profile
+   for the affected workload, accounting for capacity, cost, and any impact on
+   other jobs. Prefer an isolated diagnostic pool when practical.
+2. Select the hold policy appropriate to the failure. A hold triggered only by a
+   pipeline-reported failure can miss restart cases classified as cancellations;
+   follow the restart-specific guidance for these otherwise blind failures.
+3. Verify that configuration has completed successfully before rerunning the
+   matching job or matrix leg. An accepted update is not proof that the settings
+   are active.
+4. When a VM is held, pause additional reproduction attempts and note its lease
+   expiry. Access it through the documented, authorized lease workflow.
+
+### Inspect the guest and clean up
+
+Preserve the relevant crash dump, System/Application event logs, and agent logs
+before releasing the VM or allowing its lease to expire. Look for actual bugcheck
+records, restart history, process/service failures, and memory or disk pressure.
+An unexpected-shutdown event alone does not establish a bugcheck. Confirm the
+guest OS build and component versions as well as the configured image name.
+
+Keep credentials, shareable access links, raw memory dumps, and unredacted logs
+in approved restricted storage, not public issues or PRs. Publish only sanitized
+findings and the minimum reproduction context; omit infrastructure identifiers
+and access details that are not needed to explain the code or test failure.
+
+After evidence collection, release held leases and restore the pool's previous
+configuration, including temporary debug/hold settings. Verify the resulting
+pool state and remaining leases even if no failure reproduced. Lease expiry is
+not a substitute for removing temporary pool-level configuration.
+
+Resume validation on clean test machines after addressing the diagnosed cause.
+Do not hide an unclassified disconnect by weakening stress coverage or treating
+missing diagnostic artifacts as a successful test.
