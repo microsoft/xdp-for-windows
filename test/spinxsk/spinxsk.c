@@ -53,6 +53,7 @@
 #define DEFAULT_FUZZER_COUNT 3
 #define DEFAULT_GLOBAL_CONCURRENT_WORKERS_COUNT 2
 #define DEFAULT_SUCCESS_THRESHOLD 50
+#define WINDOWS_11_24H2_BUILD 26100
 
 CHAR *HELP =
 "spinxsk.exe -IfIndex <ifindex> [OPTIONS]\n"
@@ -302,6 +303,7 @@ BOOLEAN done = FALSE;
 BOOLEAN extraStats = FALSE;
 BOOLEAN enableEbpf = FALSE;
 BOOLEAN useFnmp = FALSE;
+BOOLEAN useDownlevelFnmpIpHeaderMitigation = FALSE;
 UINT8 successThresholdPercent = DEFAULT_SUCCESS_THRESHOLD;
 HANDLE stopEvent;
 HANDLE workersDoneEvent;
@@ -2453,13 +2455,47 @@ BuildRandomFnmpDataBuffers(
     ASSERT_FRE(*NumBuffers > 0);
     *NumBuffers = (RandUlong() % min(*NumBuffers, 3)) + 1;
 
+    //
+    // Ensure the first MDL covers headers that NDIS/TCPIP read without
+    // MDL-chain traversal. The minimum depends on what the frame contains.
+    //
+    UINT32 minFirstBufferData = 0;
+    if (*NumBuffers > 1 && FrameLength >= sizeof(ETHERNET_HEADER)) {
+        const ETHERNET_HEADER *eth = (const ETHERNET_HEADER *)(Frame + Backfill);
+        UINT16 etherType = ntohs(eth->Type);
+
+        // Keep the Ethernet header contiguous for NDIS.
+        minFirstBufferData = sizeof(ETHERNET_HEADER);
+
+        if (etherType <= ETHERNET_TYPE_MINIMUM) {
+            minFirstBufferData += sizeof(SNAP_HEADER);
+        } else if (etherType == ETHERNET_TYPE_802_1Q) {
+            minFirstBufferData += sizeof(VLAN_TAG);
+        }
+
+        if (useDownlevelFnmpIpHeaderMitigation) {
+            // Older TCPIP fast-paths read fixed IPv4/IPv6 headers directly.
+            if (etherType == ETHERNET_TYPE_IPV4) {
+                minFirstBufferData = sizeof(ETHERNET_HEADER) + sizeof(IPV4_HEADER);
+            } else if (etherType == ETHERNET_TYPE_IPV6) {
+                minFirstBufferData = sizeof(ETHERNET_HEADER) + sizeof(IPV6_HEADER);
+            }
+        }
+
+        // Frame too short for required headers; don't split.
+        if (minFirstBufferData >= FrameLength) {
+            *NumBuffers = 1;
+        }
+    }
+
     if (*NumBuffers == 1) {
         Buffers[0].DataOffset = Backfill;
         Buffers[0].DataLength = FrameLength;
         Buffers[0].BufferLength = FrameBufferSize;
         Buffers[0].VirtualAddress = Frame;
     } else if (*NumBuffers == 2) {
-        const UINT32 bufferSplitOffset = RandUlong() % (FrameLength + 1);
+        const UINT32 bufferSplitOffset =
+            minFirstBufferData + RandUlong() % (FrameLength - minFirstBufferData + 1);
 
         Buffers[0].DataOffset = Backfill;
         Buffers[0].DataLength = bufferSplitOffset;
@@ -2471,7 +2507,8 @@ BuildRandomFnmpDataBuffers(
         Buffers[1].VirtualAddress = Buffers[0].VirtualAddress + Buffers[0].BufferLength;;
     } else { // *NumBuffers == 3
         ASSERT_FRE(*NumBuffers == 3);
-        const UINT32 bufferSplitOffset = RandUlong() % (FrameLength + 1);
+        const UINT32 bufferSplitOffset =
+            minFirstBufferData + RandUlong() % (FrameLength - minFirstBufferData + 1);
         const UINT32 bufferSplitOffset2 =
             bufferSplitOffset + RandUlong() % (FrameLength - bufferSplitOffset + 1);
 
@@ -3380,6 +3417,23 @@ main(
 #endif
 
     ParseArgs(argc, argv);
+
+    if (useFnmp) {
+        typedef NTSTATUS (WINAPI* RTL_GET_VERSION_FN)(PRTL_OSVERSIONINFOW);
+        RTL_OSVERSIONINFOW osVersionInfo = {0};
+        HMODULE module = GetModuleHandleW(L"ntdll.dll");
+        ASSERT_FRE(module != NULL);
+        RTL_GET_VERSION_FN rtlGetVersion =
+            (RTL_GET_VERSION_FN)GetProcAddress(module, "RtlGetVersion");
+        ASSERT_FRE(rtlGetVersion != NULL);
+        osVersionInfo.dwOSVersionInfoSize = sizeof(osVersionInfo);
+        ASSERT_FRE(NT_SUCCESS(rtlGetVersion(&osVersionInfo)));
+        // NTDDI predicates are kernel-only; query the real build without manifest versioning.
+        useDownlevelFnmpIpHeaderMitigation =
+            osVersionInfo.dwMajorVersion < 10 ||
+            (osVersionInfo.dwMajorVersion == 10 && osVersionInfo.dwMinorVersion == 0 &&
+                osVersionInfo.dwBuildNumber < WINDOWS_11_24H2_BUILD);
+    }
 
     powershellPrefix = GetPowershellPrefix();
 
