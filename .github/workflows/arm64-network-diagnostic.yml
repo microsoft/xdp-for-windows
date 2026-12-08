@@ -1,0 +1,76 @@
+name: ARM64 network hold diagnostic
+
+on:
+  push:
+    branches:
+    - diag/arm64-network-hold
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  connectivity:
+    name: Connectivity (${{ matrix.windows }}, arm64)
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        windows: [2025, Prerelease]
+    timeout-minutes: 12
+    runs-on:
+    - self-hosted
+    - 1ES.Pool=xdp-ci-spinxsk-arm64-gh
+    - 1ES.ImageOverride=WS${{ matrix.windows }}-arm64-Spinxsk
+    - HoldMachine=onFailure
+    steps:
+    - name: Checkout tools
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        sparse-checkout: tools
+    - name: Exercise artifact listing
+      if: ${{ always() }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    - name: Exercise artifact listing again
+      if: ${{ always() }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    - name: Repeat artifact listing
+      if: ${{ always() }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+    - name: Collect credential-free HTTPS timings
+      if: ${{ always() }}
+      shell: PowerShell
+      run: |
+        $failed = $false
+        $curl = (Get-Command curl.exe -ErrorAction Stop).Source
+        foreach ($target in @(
+          'https://github.com',
+          'https://api.github.com',
+          'https://results-receiver.actions.githubusercontent.com'
+        )) {
+          $info = New-Object System.Diagnostics.ProcessStartInfo
+          $info.FileName = $curl
+          $info.Arguments = '--head --silent --show-error --output NUL --connect-timeout 10 --max-time 20 --write-out "http=%{http_code} dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} total=%{time_total}" ' + $target
+          $info.UseShellExecute = $false
+          $info.RedirectStandardOutput = $true
+          $info.RedirectStandardError = $true
+          $process = New-Object System.Diagnostics.Process
+          $process.StartInfo = $info
+          if (-not $process.Start()) {
+            throw 'Could not start the HTTPS diagnostic.'
+          }
+          $output = $process.StandardOutput.ReadToEnd()
+          $errorOutput = $process.StandardError.ReadToEnd()
+          $process.WaitForExit()
+          Write-Host "$target $output exit=$($process.ExitCode)"
+          if ($errorOutput) {
+            Write-Host $errorOutput
+          }
+          if ($process.ExitCode -ne 0) {
+            $failed = $true
+          }
+          $process.Dispose()
+        }
+        if ($failed) {
+          throw 'At least one HTTPS connectivity probe failed.'
+        }
