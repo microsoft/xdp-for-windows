@@ -30,6 +30,10 @@ more coverage for setup and cleanup.
 .Parameter SuccessThresholdPercent
     Minimum socket success rate, percent.
 
+.PARAMETER SetupTimeoutMs
+    Setup deadline in milliseconds from fuzzer start (default 2000). Values above 500 report
+    paired measurements using the timestamp of the first completed configuration.
+
 .PARAMETER CleanDatapath
     Avoid actions that invalidate the datapath.
 
@@ -76,6 +80,10 @@ param (
 
     [Parameter(Mandatory = $false)]
     [Int32]$SuccessThresholdPercent = -1,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateRange(500, 5000)]
+    [Int32]$SetupTimeoutMs = 2000,
 
     [Parameter(Mandatory = $false)]
     [switch]$CleanDatapath = $false,
@@ -216,7 +224,8 @@ while (($Minutes -eq 0) -or (((Get-Date)-$StartTime).TotalMinutes -lt $Minutes))
             "-IfIndex", (Get-NetAdapter $AdapterName).ifIndex, `
             "-QueueCount", $QueueCount, `
             "-Minutes", $ThisIterationMinutes, `
-            "-GlobalConcurrentWorkers", $GlobalConcurrentWorkerCount
+            "-GlobalConcurrentWorkers", $GlobalConcurrentWorkerCount, `
+            "-SetupTimeoutMs", $SetupTimeoutMs
         if ($Stats) {
             $Args += "-Stats"
         }
