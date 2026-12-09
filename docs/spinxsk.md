@@ -70,6 +70,11 @@ installing and cleaning up components around each iteration. A finite duration
 is a wrapper budget, not an exact wall-clock limit: setup and cleanup add time.
 Test failures remain fatal even during an unbounded run.
 
+CI allows twenty minutes of setup/cleanup headroom around the ten-minute PR and
+sixty-minute main wrapper budgets. Fault-injected eBPF MSI retries can consume
+over ten minutes before native stress starts. This outer action budget does not
+change the requested stress duration, native watchdogs, or success thresholds.
+
 The executable's help lists the low-level options. The wrapper exposes the
 common configuration, duration, logging, driver, and watchdog options.
 `-CleanDatapath` avoids disruptive actions and therefore changes the coverage;
