@@ -106,6 +106,9 @@ The watchdog continues monitoring through worker shutdown and thread rundown.
 Its observations are read-only; publication and progress updates belong to the
 worker or controlling thread.
 
+The ten-second queue watchdog measures lack of progress between completed
+setup, datapath, and fuzzer phases, rather than total iteration duration.
+
 On a stall, `-WatchdogCmd` executes the configured diagnostic command (or breaks
 when set to `break`). The wrapper normally captures a live dump; use
 `-BreakOnWatchdog` when a debugger is attached to the test machine.
