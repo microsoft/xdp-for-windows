@@ -70,18 +70,17 @@ XdpDecrementReferenceCount(
 {
     INT64 NewValue = InterlockedDecrementRelease64(RefCount);
 
-    if (NewValue > 0) {
-        return FALSE;
-    } else if (NewValue == 0) {
+    if (NewValue == 0) {
         //
         // An acquire fence is required before object destruction to ensure
         // that the destructor cannot observe values changing on other threads.
         //
         RtlAcquireFenceAfterReleaseOp(RefCount);
-        return TRUE;
-    } else {
+    } else if (NewValue < 0) {
         __fastfail(FAST_FAIL_INVALID_REFERENCE_COUNT);
     }
+
+    return NewValue == 0;
 }
 
 #undef RtlAcquireFenceAfterReleaseOp
