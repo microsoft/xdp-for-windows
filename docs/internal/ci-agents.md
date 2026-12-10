@@ -55,3 +55,50 @@ Some of our 1ES managed images have extra configuration applied during image cre
 2. Once the PR is approved, the author should navigate to the [Azure portal](https://ms.portal.azure.com/) and update each 1ES image with the new JSON. It may take several hours for the 1ES images to be rebuilt with the new configuration.
 3. The author should then re-run GitHub actions on the pipelines and validate the new configuration has taken effect.
 4. The author completes the PR.
+
+## Investigating disconnected CI agents
+
+By default, an unexpected agent disconnect leaves no guest failure diagnostics,
+including crash dumps. A disconnect alone does not establish a system bugcheck;
+preserve a reproduction VM instead of repeatedly rerunning without evidence.
+
+### Triage the available evidence
+
+- Record the run and attempt, source revision, failing job configuration, image
+  version, and failure time. Check the last completed step and any annotations.
+- Inspect any uploaded logs and dumps. Azure Watson sometimes receives system
+  dumps from our agents, but uploads are unreliable and too rare to be a
+  practical source of failure evidence.
+- Compare the affected OS/architecture combinations and recent image or setup
+  changes. Distinguish watchdog live dumps from bugcheck dumps, and the
+  configured image name from the actual guest OS build.
+
+### Arrange a temporary debug hold
+
+The current operational instructions are maintained by 1ES:
+
+- [Hold a machine for debugging](https://eng.ms/docs/coreai/devdiv/one-engineering-system-1es/1es-docs/1es-hosted-azure-devops-pools/hold-machine-for-debugging.html).
+- [Restart FAQ and restart-specific capture guidance](https://eng.ms/docs/coreai/devdiv/one-engineering-system-1es/1es-docs/1es-hosted-azure-devops-pools/debugging-restarts.html#debugging-a-restart).
+
+These pages require Microsoft-internal access and describe the current controls
+and lease access.
+
+1. Coordinate a small, time-bounded hold with the pool owner. Wait for
+   configuration to complete before rerunning the affected job.
+2. Choose the capture policy for the failure: failure-only holds can miss
+   restarts classified as cancellations. Use the restart-specific guidance.
+3. When a VM is held, stop additional attempts and collect evidence before its
+   lease expires.
+
+### Inspect the guest and clean up
+
+Collect crash dumps, System/Application event logs, and agent logs. Check
+bugcheck/restart records, process failures, resource pressure, and actual
+OS/component versions. An unexpected-shutdown event alone is not proof of a
+bugcheck.
+
+Keep raw diagnostics and access details in restricted storage; publish sanitized
+findings.
+
+Release held leases and restore the previous pool settings, including temporary
+debug/hold configuration, even if no failure reproduced.
