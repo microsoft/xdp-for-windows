@@ -1,4 +1,7 @@
 <Project>
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
     <!-- Disable CPM for dynamically generated BPF projects in artifacts directory -->
   <PropertyGroup Condition="!$(MSBuildProjectDirectory.Contains('\artifacts\'))">
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>

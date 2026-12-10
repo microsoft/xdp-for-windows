@@ -12,9 +12,12 @@
     <UndockedVersioning>false</UndockedVersioning>
     <!-- PackageReferences for SourceLink implicitly include all .props and .targets files. -->
     <UndockedSourceLink>false</UndockedSourceLink>
+    <!-- XDP supplies its own SourceLink and WDK package references. -->
+    <UndockedUsePackageReferences>false</UndockedUsePackageReferences>
     <!-- Work around nuget build error for native projects. -->
     <ResolveNuGetPackages>false</ResolveNuGetPackages>
     <HostPlatform>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</HostPlatform>
+    <PreferredToolArchitecture>$(HostPlatform.ToLowerInvariant())</PreferredToolArchitecture>
     <!-- eBPF-for-windows version -->
     <XdpEbpfVersion>1.4.0</XdpEbpfVersion>
     <XdpWdkVersion>10.0.26100.6584</XdpWdkVersion>
