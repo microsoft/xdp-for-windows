@@ -297,7 +297,24 @@ function Setup-VcRuntime {
 
     # Download and install.
     Invoke-WebRequest-WithRetry -Uri "https://aka.ms/vs/18/release/vc_redist.$Platform.exe" -OutFile "$ArtifactsDir\vc_redist.$Platform.exe"
-    & $ArtifactsDir\vc_redist.$Platform.exe /install /passive | Write-Verbose
+    $LogsDir = "$ArtifactsDir\logs"
+    if (!(Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir | Out-Null }
+    $InstallerLog = "$LogsDir\vc_redist.$Platform.log"
+    $Process = Start-Process -FilePath "$ArtifactsDir\vc_redist.$Platform.exe" -NoNewWindow -PassThru `
+        -ArgumentList @("/install", "/quiet", "/norestart", "/log", "`"$InstallerLog`"")
+    # Cache the process handle; otherwise Windows PowerShell may report a null ExitCode.
+    $null = $Process.Handle
+    $Process.WaitForExit()
+    Write-Verbose "VC++ runtime installer exit code: $($Process.ExitCode); log: $InstallerLog"
+    switch ($Process.ExitCode) {
+        0 {}
+        3010 {
+            $script:Reboot = $true
+            Write-Warning "VC++ runtime installation requires a reboot. See $InstallerLog"
+        }
+        1641 { Write-Error "VC++ runtime installer initiated a reboot despite /norestart (exit code 1641). See $InstallerLog" }
+        default { Write-Error "VC++ runtime installation failed: $($Process.ExitCode). See $InstallerLog" }
+    }
 }
 
 function Setup-VsTest {
