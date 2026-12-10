@@ -86,31 +86,11 @@ After the test, convert the logs:
 .\tools\log.ps1 -Convert -Name xdpfunc
 ```
 
-### Running spinxsk
+### Running SpinXsk
 
-One-time setup:
-
-```Powershell
-.\tools\prepare-machine.ps1 -ForSpinxskTest
-```
-
-Running the test:
-
-```Powershell
-.\tools\spinxsk.ps1 -XdpmpPollProvider FNDIS -QueueCount 2 -Minutes 100
-```
-
-Or, to run until ctrl+c is pressed:
-
-```Powershell
-.\tools\spinxsk.ps1 -XdpmpPollProvider FNDIS -QueueCount 2
-```
-
-After the test, convert the logs:
-
-```Powershell
-.\tools\log.ps1 -Convert -Name spinxsk
-```
+SpinXsk stresses socket setup, packet processing, and teardown under randomized
+configuration changes. See the [SpinXsk guide](spinxsk.md) for purpose, remote
+setup, usage, statistics, and failure investigation.
 
 ## Configuration
 
