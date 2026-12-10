@@ -81,7 +81,6 @@ XdpDecrementReferenceCount(
         return TRUE;
     } else {
         __fastfail(FAST_FAIL_INVALID_REFERENCE_COUNT);
-        return FALSE;
     }
 }
 
