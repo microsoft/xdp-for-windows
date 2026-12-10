@@ -36,12 +36,15 @@ jobs:
     runs-on: windows-2022
     outputs:
       base_ref: ${{ steps.resolve_base_ref.outputs.base_ref }}
+      base_os: ${{ steps.resolve_base_ref.outputs.base_os }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: microsoft/xdp-for-windows
         fetch-depth: 2
+    - name: Setup MSBuild.exe
+      uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
     - name: Resolve base commit reference
       id: resolve_base_ref
       shell: PowerShell
@@ -56,8 +59,26 @@ jobs:
           Write-Warning "BaseRef has multiple parents. Choosing first of $BaseRef"
           $BaseRef = ($BaseRef -split " ")[0]
         }
+        git fetch --no-tags --depth=1 origin $BaseRef
+        if ($LASTEXITCODE -ne 0) { throw "Failed to fetch base ref $BaseRef" }
+        $BaseRef = git rev-parse FETCH_HEAD
+        if ($LASTEXITCODE -ne 0) { throw "Failed to resolve base commit" }
+        $BaseProps = git show "${BaseRef}:src/xdp.props"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to read base build properties" }
+        $BasePropsPath = Join-Path $env:RUNNER_TEMP "base-build.props"
+        Set-Content -Path $BasePropsPath -Value $BaseProps -Encoding UTF8
+        $BaseWdkVersion = msbuild.exe $BasePropsPath /nologo /p:VisualStudioVersion=18.0 /p:ImportUndocked=false /getProperty:XdpWdkVersion /nodeReuse:false
+        if ($LASTEXITCODE -ne 0) { throw "Failed to evaluate base WDK version" }
+        $BaseWdkVersion = [version]::Parse($BaseWdkVersion.Trim())
+        # Older baselines do not select a VS2026-compatible WDK.
+        $BaseOs = "2022"
+        if ($BaseWdkVersion -ge [version]"10.0.28000.0") {
+          $BaseOs = "2025"
+        }
         Write-Output "base_ref=$BaseRef"
         Add-Content -Encoding UTF8 -Path $env:GITHUB_OUTPUT -Value "base_ref=$BaseRef"
+        Write-Output "base_os=$BaseOs"
+        Add-Content -Encoding UTF8 -Path $env:GITHUB_OUTPUT -Value "base_os=$BaseOs"
 
   build_base:
     name: Build (Base Ref)
@@ -69,8 +90,9 @@ jobs:
       ref: ${{ needs.resolve_base.outputs.base_ref }}
       id: "baseref"
       codeql: false
-      # Base ref is VS2026-ready, so build the 2025 leg to match the primary artifacts.
-      os_list: '["2025"]'
+      # Use the baseline's supported toolchain, even before VS2026 support reaches main.
+      os_list: ${{ format('["{0}"]', needs.resolve_base.outputs.base_os) }}
+      artifact_os: ${{ needs.resolve_base.outputs.base_os }}
 
   build_allpackage:
     name: Build AllPackage
