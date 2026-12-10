@@ -288,15 +288,26 @@ function Setup-TestSigning {
 }
 
 function Setup-VcRuntime {
-    # Always (re)install: the registry check cannot tell the VS2022 (v143) redist from the
-    # VS2026 (v145) one the tests now need, and vc_redist is idempotent.
-    Write-Host "Installing VC++ runtime"
-
     if (!(Test-Path $ArtifactsDir)) { mkdir artifacts }
     Remove-Item -Force "$ArtifactsDir\vc_redist.$Platform.exe" -ErrorAction Ignore
 
-    # Download and install.
     Invoke-WebRequest-WithRetry -Uri "https://aka.ms/vs/18/release/vc_redist.$Platform.exe" -OutFile "$ArtifactsDir\vc_redist.$Platform.exe"
+    $PackageVersion = [version]::Parse((Get-Item -LiteralPath "$ArtifactsDir\vc_redist.$Platform.exe").VersionInfo.ProductVersion)
+    $RuntimeKey = "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$Platform"
+    if (Test-Path -LiteralPath $RuntimeKey) {
+        $Runtime = Get-ItemProperty -LiteralPath $RuntimeKey
+        if ($Runtime.Installed -eq 1) {
+            $InstalledVersion = [version]::Parse($Runtime.Version.TrimStart("v"))
+            # Force may reinstall the same version, but cannot downgrade a newer runtime.
+            if ($InstalledVersion.Major -eq $PackageVersion.Major -and
+                ($InstalledVersion -gt $PackageVersion -or ($InstalledVersion -eq $PackageVersion -and !$Force))) {
+                Write-Verbose "VC++ runtime $InstalledVersion already satisfies $PackageVersion; skipping install"
+                return
+            }
+        }
+    }
+
+    Write-Host "Installing VC++ runtime $PackageVersion"
     $LogsDir = "$ArtifactsDir\logs"
     if (!(Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir | Out-Null }
     $InstallerLog = "$LogsDir\vc_redist.$Platform.log"
