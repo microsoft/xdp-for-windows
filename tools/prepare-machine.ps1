@@ -291,7 +291,8 @@ function Setup-VcRuntime {
     if (!(Test-Path $ArtifactsDir)) { mkdir artifacts }
     Remove-Item -Force "$ArtifactsDir\vc_redist.$Platform.exe" -ErrorAction Ignore
 
-    Invoke-WebRequest-WithRetry -Uri "https://aka.ms/vs/18/release/vc_redist.$Platform.exe" -OutFile "$ArtifactsDir\vc_redist.$Platform.exe"
+    # Functional/stress tests statically link the STL; their prebuilt dependencies use VS2022.
+    Invoke-WebRequest-WithRetry -Uri "https://aka.ms/vs/17/release/vc_redist.$Platform.exe" -OutFile "$ArtifactsDir\vc_redist.$Platform.exe"
     $PackageVersion = [version]::Parse((Get-Item -LiteralPath "$ArtifactsDir\vc_redist.$Platform.exe").VersionInfo.ProductVersion)
     $RuntimeKey = "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$Platform"
     if (Test-Path -LiteralPath $RuntimeKey) {

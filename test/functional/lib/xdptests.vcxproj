@@ -31,9 +31,9 @@
         %(AdditionalIncludeDirectories)
       </AdditionalIncludeDirectories>
       <PreprocessorDefinitions>
+        $([MSBuild]::Unescape($([System.String]::Copy('%(PreprocessorDefinitions)').Replace('_DLL=1;', ''))));
         CX_PLATFORM_WINUSER;
         UM_NDIS683=1;
-        %(PreprocessorDefinitions)
       </PreprocessorDefinitions>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <TreatSpecificWarningsAsErrors>4834</TreatSpecificWarningsAsErrors>

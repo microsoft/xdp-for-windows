@@ -11,6 +11,8 @@
   </ItemGroup>
   <ItemDefinitionGroup>
     <ClCompile>
+      <!-- Undocked defines _DLL even with /MT, which otherwise selects the DLL STL. -->
+      <PreprocessorDefinitions>$([MSBuild]::Unescape($([System.String]::Copy('%(PreprocessorDefinitions)').Replace('_DLL=1;', ''))))</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
         $(SolutionDir)src\rtl\inc;
         $(SolutionDir)test\common\inc;
