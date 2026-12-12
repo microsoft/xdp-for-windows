@@ -27,6 +27,7 @@
       </Command>
     </PreBuildEvent>
     <ClCompile>
+      <PreprocessorDefinitions>$([MSBuild]::Unescape($([System.String]::Copy('%(PreprocessorDefinitions)').Replace('_DLL=1;', ''))))</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>
         $(SolutionDir)test\common\inc;
         $(SolutionDir)test\functional\inc;

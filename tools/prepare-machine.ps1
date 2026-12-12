@@ -288,18 +288,44 @@ function Setup-TestSigning {
 }
 
 function Setup-VcRuntime {
-    $Installed = $false
-    try { $Installed = Get-ChildItem -Path Registry::HKEY_CLASSES_ROOT\Installer\Dependencies | Where-Object { $_.Name -like "*VC,redist*" } } catch {}
+    if (!(Test-Path $ArtifactsDir)) { mkdir artifacts }
+    Remove-Item -Force "$ArtifactsDir\vc_redist.$Platform.exe" -ErrorAction Ignore
 
-    if (!$Installed -or $Force) {
-        Write-Host "Installing VC++ runtime"
+    # Functional/stress tests statically link the STL; their prebuilt dependencies use VS2022.
+    Invoke-WebRequest-WithRetry -Uri "https://aka.ms/vs/17/release/vc_redist.$Platform.exe" -OutFile "$ArtifactsDir\vc_redist.$Platform.exe"
+    $PackageVersion = [version]::Parse((Get-Item -LiteralPath "$ArtifactsDir\vc_redist.$Platform.exe").VersionInfo.ProductVersion)
+    $RuntimeKey = "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$Platform"
+    if (Test-Path -LiteralPath $RuntimeKey) {
+        $Runtime = Get-ItemProperty -LiteralPath $RuntimeKey
+        if ($Runtime.Installed -eq 1) {
+            $InstalledVersion = [version]::Parse($Runtime.Version.TrimStart("v"))
+            # Force may reinstall the same version, but cannot downgrade a newer runtime.
+            if ($InstalledVersion.Major -eq $PackageVersion.Major -and
+                ($InstalledVersion -gt $PackageVersion -or ($InstalledVersion -eq $PackageVersion -and !$Force))) {
+                Write-Verbose "VC++ runtime $InstalledVersion already satisfies $PackageVersion; skipping install"
+                return
+            }
+        }
+    }
 
-        if (!(Test-Path $ArtifactsDir)) { mkdir artifacts }
-        Remove-Item -Force "$ArtifactsDir\vc_redist.$Platform.exe" -ErrorAction Ignore
-
-        # Download and install.
-        Invoke-WebRequest-WithRetry -Uri "https://aka.ms/vs/17/release/vc_redist.$Platform.exe" -OutFile "$ArtifactsDir\vc_redist.$Platform.exe"
-        & $ArtifactsDir\vc_redist.$Platform.exe /install /passive | Write-Verbose
+    Write-Host "Installing VC++ runtime $PackageVersion"
+    $LogsDir = "$ArtifactsDir\logs"
+    if (!(Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir | Out-Null }
+    $InstallerLog = "$LogsDir\vc_redist.$Platform.log"
+    $Process = Start-Process -FilePath "$ArtifactsDir\vc_redist.$Platform.exe" -NoNewWindow -PassThru `
+        -ArgumentList @("/install", "/quiet", "/norestart", "/log", "`"$InstallerLog`"")
+    # Cache the process handle; otherwise Windows PowerShell may report a null ExitCode.
+    $null = $Process.Handle
+    $Process.WaitForExit()
+    Write-Verbose "VC++ runtime installer exit code: $($Process.ExitCode); log: $InstallerLog"
+    switch ($Process.ExitCode) {
+        0 {}
+        3010 {
+            $script:Reboot = $true
+            Write-Warning "VC++ runtime installation requires a reboot. See $InstallerLog"
+        }
+        1641 { Write-Error "VC++ runtime installer initiated a reboot despite /norestart (exit code 1641). See $InstallerLog" }
+        default { Write-Error "VC++ runtime installation failed: $($Process.ExitCode). See $InstallerLog" }
     }
 }
 
